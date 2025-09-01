@@ -346,6 +346,141 @@ describe("ShareSecretData", () => {
     );
   });
 
+  it("can store and share legal data confidentially!", async () => {
+    const owner = readKpJson(`${os.homedir()}/.config/solana/id.json`);
+
+    const mxePublicKey = await getMXEPublicKeyWithRetry(
+      provider as anchor.AnchorProvider,
+      program.programId
+    );
+
+    console.log("MXE x25519 pubkey is", mxePublicKey);
+
+    console.log("Initializing share legal data computation definition");
+    const initSPDSig = await initShareLegalDataCompDef(program, owner, false);
+    console.log(
+      "Share legal data computation definition initialized with signature",
+      initSPDSig
+    );
+
+    const senderPrivateKey = x25519.utils.randomPrivateKey();
+    const senderPublicKey = x25519.getPublicKey(senderPrivateKey);
+    const sharedSecret = x25519.getSharedSecret(senderPrivateKey, mxePublicKey);
+    const cipher = new RescueCipher(sharedSecret);
+
+    const caseId = BigInt(1);
+    const citizenIdHash = BigInt(2);
+    const caseType = BigInt(3);
+    const courtName = BigInt(4);
+    const filingData = BigInt(5);
+    const sealed = BigInt(6);
+    const legalData = [
+      caseId,
+      citizenIdHash,
+      caseType,
+      courtName,
+      filingData,
+      sealed,
+    ];
+
+    const nonce = randomBytes(16);
+    const ciphertext = cipher.encrypt(legalData, nonce);
+
+    const storeSig = await program.methods
+      .storeLegalData(
+        ciphertext[0],
+        ciphertext[1],
+        ciphertext[2],
+        ciphertext[3],
+        ciphertext[4],
+        ciphertext[5]
+      )
+      .rpc({ commitment: "confirmed" });
+    console.log("Store sig is ", storeSig);
+
+    const receiverSecretKey = x25519.utils.randomPrivateKey();
+    const receiverPubKey = x25519.getPublicKey(receiverSecretKey);
+    const receiverNonce = randomBytes(16);
+
+    const receivedLegalDataEventPromise = awaitEvent("receivedLegalDataEvent");
+
+    const computationOffset = new anchor.BN(randomBytes(8), "hex");
+
+    const queueSig = await program.methods
+      .shareLegalData(
+        computationOffset,
+        Array.from(receiverPubKey),
+        new anchor.BN(deserializeLE(receiverNonce).toString()),
+        Array.from(senderPublicKey),
+        new anchor.BN(deserializeLE(nonce).toString())
+      )
+      .accountsPartial({
+        computationAccount: getComputationAccAddress(
+          program.programId,
+          computationOffset
+        ),
+        clusterAccount: arciumEnv.arciumClusterPubkey,
+        mxeAccount: getMXEAccAddress(program.programId),
+        mempoolAccount: getMempoolAccAddress(program.programId),
+        executingPool: getExecutingPoolAccAddress(program.programId),
+        compDefAccount: getCompDefAccAddress(
+          program.programId,
+          Buffer.from(getCompDefAccOffset("share_legal_data")).readUInt32LE()
+        ),
+        legalData: PublicKey.findProgramAddressSync(
+          [Buffer.from("legal_data"), owner.publicKey.toBuffer()],
+          program.programId
+        )[0],
+      })
+      .rpc({ commitment: "confirmed" });
+    console.log("Queue sig is ", queueSig);
+
+    const finalizeSig = await awaitComputationFinalization(
+      provider as anchor.AnchorProvider,
+      computationOffset,
+      program.programId,
+      "confirmed"
+    );
+    console.log("Finalize sig is ", finalizeSig);
+
+    const receiverSharedSecret = x25519.getSharedSecret(
+      receiverSecretKey,
+      mxePublicKey
+    );
+    const receiverCipher = new RescueCipher(receiverSharedSecret);
+
+    const receivedLegalDataEvent = await receivedLegalDataEventPromise;
+
+    // Decrypt all legal data fields
+    const decryptedFields = receiverCipher.decrypt(
+      [
+        receivedLegalDataEvent.caseId,
+        receivedLegalDataEvent.citizenIdHash,
+        receivedLegalDataEvent.caseType,
+        receivedLegalDataEvent.courtName,
+        receivedLegalDataEvent.filingData,
+        receivedLegalDataEvent.sealed,
+      ],
+      new Uint8Array(receivedLegalDataEvent.nonce)
+    );
+
+    // Verify all fields match the original data
+    expect(decryptedFields[0]).to.equal(legalData[0], "Record ID mismatch");
+    expect(decryptedFields[1]).to.equal(legalData[1], "Account Hash mismatch");
+    expect(decryptedFields[2]).to.equal(legalData[2], "Bank code mismatch");
+    expect(decryptedFields[3]).to.equal(legalData[3], "Balance cents mismatch");
+    expect(decryptedFields[4]).to.equal(
+      legalData[4],
+      "Transaction count mismatch"
+    );
+    expect(decryptedFields[5]).to.equal(
+      legalData[5],
+      "Last transaction hash mismatch"
+    );
+
+    console.log("All legal data fields successfully decrypted and verified");
+  });
+
   async function initShareIdentityDataCompDef(
     program: Program<ShareSecretData>,
     owner: anchor.web3.Keypair,
@@ -445,6 +580,66 @@ describe("ShareSecretData", () => {
       await uploadCircuit(
         provider as anchor.AnchorProvider,
         "share_financial_data",
+        program.programId,
+        rawCircuit,
+        true
+      );
+    } else {
+      const finalizeTx = await buildFinalizeCompDefTx(
+        provider as anchor.AnchorProvider,
+        Buffer.from(offset).readUInt32LE(),
+        program.programId
+      );
+
+      const latestBlockhash = await provider.connection.getLatestBlockhash();
+      finalizeTx.recentBlockhash = latestBlockhash.blockhash;
+      finalizeTx.lastValidBlockHeight = latestBlockhash.lastValidBlockHeight;
+
+      finalizeTx.sign(owner);
+
+      await provider.sendAndConfirm(finalizeTx);
+    }
+    return sig;
+  }
+  async function initShareLegalDataCompDef(
+    program: Program<ShareSecretData>,
+    owner: anchor.web3.Keypair,
+    uploadRawCircuit: boolean
+  ): Promise<string> {
+    const baseSeedCompDefAcc = getArciumAccountBaseSeed(
+      "ComputationDefinitionAccount"
+    );
+    const offset = getCompDefAccOffset("share_legal_data");
+
+    const compDefPDA = PublicKey.findProgramAddressSync(
+      [baseSeedCompDefAcc, program.programId.toBuffer(), offset],
+      getArciumProgAddress()
+    )[0];
+
+    console.log("Comp def pda is ", compDefPDA);
+
+    const sig = await program.methods
+      .initShareLegalDataCompDef()
+      .accounts({
+        compDefAccount: compDefPDA,
+        payer: owner.publicKey,
+        mxeAccount: getMXEAccAddress(program.programId),
+      })
+      .signers([owner])
+      .rpc({
+        commitment: "confirmed",
+      });
+    console.log(
+      "Init share legal data computation definition transaction",
+      sig
+    );
+
+    if (uploadRawCircuit) {
+      const rawCircuit = fs.readFileSync("build/share_legal_data.arcis");
+
+      await uploadCircuit(
+        provider as anchor.AnchorProvider,
+        "share_legal_data",
         program.programId,
         rawCircuit,
         true

@@ -20,6 +20,15 @@ mod circuits {
         pub last_tx_hash:u64,
     }
 
+    pub struct LegalData{
+        pub case_id:u64,
+        pub citizen_id_hash:u64,
+        pub case_type:u8,
+        pub court_name:u64,
+        pub filing_data:u64,
+        pub sealed:bool,
+    }
+
    
    
     #[instruction]
@@ -35,6 +44,14 @@ mod circuits {
         receiver: Shared,
         input_ctxt: Enc<Shared, FinancialData>,
     ) -> Enc<Shared, FinancialData> {
+        let input = input_ctxt.to_arcis();
+        receiver.from_arcis(input)
+    }
+    #[instruction]
+    pub fn share_legal_data(
+        receiver: Shared,
+        input_ctxt: Enc<Shared, LegalData>,
+    ) -> Enc<Shared, LegalData> {
         let input = input_ctxt.to_arcis();
         receiver.from_arcis(input)
     }
