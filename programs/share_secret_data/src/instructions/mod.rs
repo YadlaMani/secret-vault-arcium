@@ -4,3 +4,7 @@ pub mod financial_data;
 pub use financial_data::*;
 pub mod legal_data;
 pub use legal_data::*;
+pub mod contract_data;
+pub use contract_data::*;
+pub mod communication_data;
+pub use communication_data::*;

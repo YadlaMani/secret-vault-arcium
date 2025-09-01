@@ -28,9 +28,24 @@ mod circuits {
         pub filing_data:u64,
         pub sealed:bool,
     }
+    pub struct ContractData {
+        pub contract_id: u64,
+        pub company_hash: u64,      
+        pub partner_hash: u64,      
+        pub contract_type: u8,     
+        pub effective_date: u32,    
+        pub expiry_date: u32,      
+    }
+    pub struct CommunicationData {
+        pub message_id: u64,
+        pub sender_hash: u64,
+        pub receiver_hash: u64,
+        pub timestamp: u32,
+        pub message_hash: u64,
+        pub location_lat: u32,
+        pub location_long: u32,
+    }
 
-   
-   
     #[instruction]
     pub fn share_identity_data(
         receiver: Shared,
@@ -52,6 +67,22 @@ mod circuits {
         receiver: Shared,
         input_ctxt: Enc<Shared, LegalData>,
     ) -> Enc<Shared, LegalData> {
+        let input = input_ctxt.to_arcis();
+        receiver.from_arcis(input)
+    }
+    #[instruction]
+    pub fn share_contract_data(
+        receiver: Shared,
+        input_ctxt: Enc<Shared, ContractData>,
+    ) -> Enc<Shared, ContractData> {
+        let input = input_ctxt.to_arcis();
+        receiver.from_arcis(input)
+    }
+    #[instruction]
+    pub fn share_communication_data(
+        receiver: Shared,
+        input_ctxt: Enc<Shared, CommunicationData>,
+    ) -> Enc<Shared, CommunicationData> {
         let input = input_ctxt.to_arcis();
         receiver.from_arcis(input)
     }
